@@ -1,5 +1,9 @@
 <?php
 
+// Вимикаємо вивід PHP-помилок у тіло відповіді, щоб не ламати JSON
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
+
 // Параметри підключення до MySQL (конфігураційний блок)
 $dbHost = '127.0.0.1';
 $dbPort = '3306';
@@ -17,10 +21,11 @@ $options = [
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
 ];
 
-// Створення з'єднання з поверненням JSON-відповіді у разі збою
+// Створення з'єднання з логуванням та JSON-відповіддю у разі збою
 try {
     $pdo = new PDO($dsn, $dbUser, $dbPass, $options);
 } catch (PDOException $e) {
+    error_log('DB connection error: ' . $e->getMessage());
     http_response_code(500);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(

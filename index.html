@@ -56,7 +56,7 @@
                 </div>
 
                 <div class="form-actions">
-                    <button type="submit" class="btn btn-primary">Додати студента</button>
+                    <button type="submit" id="addSubmitBtn" class="btn btn-primary">Додати студента</button>
                 </div>
             </form>
         </section>
@@ -78,7 +78,10 @@
 
         <!-- Контейнер результатів: таблиця заповнюється виключно через JavaScript -->
         <section class="card">
-            <h2>Список студентів (<code>#results</code>)</h2>
+            <div class="results-header">
+                <h2>Список студентів (<code>#results</code>)</h2>
+                <span id="loadingIndicator" class="loading-indicator" hidden>Завантаження...</span>
+            </div>
             <div id="resultsMessage" class="alert" hidden></div>
 
             <table id="results" class="students-table">
@@ -103,5 +106,3 @@
     </div>
 </body>
 </html>
-
-

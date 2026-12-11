@@ -1,14 +1,20 @@
 // Отримуємо основні елементи DOM зі сторінки index.html
 const addForm = document.getElementById('addForm');
+const addSubmitBtn = document.getElementById('addSubmitBtn');
 const nameInput = document.getElementById('name');
 const groupInput = document.getElementById('group_name');
 const gradeInput = document.getElementById('average_grade');
 const formMessage = document.getElementById('formMessage');
 
 const searchInput = document.getElementById('search');
+const loadingIndicator = document.getElementById('loadingIndicator');
 const resultsBody = document.getElementById('resultsBody');
 const resultsMessage = document.getElementById('resultsMessage');
 const totalCount = document.getElementById('totalCount');
+
+// Змінні для скасування попереднього запиту й захисту від застарілих відповідей (race condition)
+let activeSearchController = null;
+let currentSearchId = 0;
 
 // Допоміжна функція показу повідомлення (успіх або помилка)
 function showAlert(box, text, type) {
@@ -21,6 +27,14 @@ function showAlert(box, text, type) {
 function hideAlert(box) {
     box.hidden = true;
     box.textContent = '';
+}
+
+// Зрозумілий текст українською для мережевих збоїв (TypeError: Failed to fetch)
+function getClientError(error) {
+    if (error instanceof TypeError) {
+        return 'Немає зв\'язку з сервером.';
+    }
+    return error.message;
 }
 
 // Безпечне зчитування тексту помилки з відповіді сервера
@@ -104,9 +118,13 @@ function startGradeEdit(student, tdGrade, tdActions) {
 
     // Збереження нового балу через AJAX (POST api_update.php)
     async function saveGrade() {
+        if (saveBtn.disabled) {
+            return;
+        }
+
         hideAlert(resultsMessage);
 
-        const rawValue = input.value.trim().replace(',', '.');
+        const rawValue = input.value.trim();
         const numericValue = Number(rawValue);
 
         if (rawValue === '' || Number.isNaN(numericValue) || numericValue < 0 || numericValue > 100) {
@@ -115,7 +133,11 @@ function startGradeEdit(student, tdGrade, tdActions) {
             return;
         }
 
+        // Блокуємо поле і кнопки на час запиту, щоб уникнути подвійної відправки
         saveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        input.disabled = true;
+        saveBtn.textContent = 'Збереження...';
 
         try {
             const response = await fetch('api_update.php', {
@@ -137,7 +159,7 @@ function startGradeEdit(student, tdGrade, tdActions) {
             student.average_grade = updatedStudent.average_grade;
             restoreCell();
 
-            // Коротке візуальне підсвічування оновленої клітинки
+            // Коротке візуальне підсвічування оновленої клітинки з плавним згасанням
             tdGrade.classList.add('grade-updated');
             setTimeout(function () {
                 tdGrade.classList.remove('grade-updated');
@@ -149,8 +171,11 @@ function startGradeEdit(student, tdGrade, tdActions) {
                 'success'
             );
         } catch (error) {
-            showAlert(resultsMessage, 'Помилка оновлення балу: ' + error.message, 'error');
+            showAlert(resultsMessage, 'Помилка оновлення балу: ' + getClientError(error), 'error');
             saveBtn.disabled = false;
+            cancelBtn.disabled = false;
+            input.disabled = false;
+            saveBtn.textContent = 'Зберегти';
         }
     }
 
@@ -208,9 +233,12 @@ function createStudentRow(student) {
 }
 
 // Виведення масиву студентів у контейнер таблиці #results
-function renderStudents(students) {
-    if (!Array.isArray(students) || students.length === 0) {
-        renderTableMessage('Студентів за вашим запитом не знайдено.', false);
+function renderStudents(students, isFiltered) {
+    if (students.length === 0) {
+        const emptyText = isFiltered
+            ? 'Студентів за вашим запитом не знайдено.'
+            : 'Список студентів порожній.';
+        renderTableMessage(emptyText, false);
         return;
     }
 
@@ -227,23 +255,56 @@ function renderStudents(students) {
 async function loadStudents(searchTerm = '') {
     hideAlert(resultsMessage);
 
+    // Скасовуємо попередній незавершений запит пошуку, якщо він ще триває
+    if (activeSearchController !== null) {
+        activeSearchController.abort();
+    }
+
+    const controller = new AbortController();
+    activeSearchController = controller;
+    const requestId = ++currentSearchId;
+
+    // Показуємо індикатор завантаження
+    loadingIndicator.hidden = false;
+
     const url = searchTerm !== ''
         ? 'api_list.php?q=' + encodeURIComponent(searchTerm)
         : 'api_list.php';
 
     try {
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: controller.signal });
 
-        // Крок 7 методички: перевірка HTTP-статусу відповіді
+        // Крок 7 методички: перевірка HTTP-статусу відповіді до розбору JSON
         if (!response.ok) {
             throw new Error(await getErrorMessage(response));
         }
 
         const students = await response.json();
-        renderStudents(students);
+
+        // Ігноруємо відповідь, якщо вже запущено новіший запит
+        if (requestId !== currentSearchId) {
+            return;
+        }
+
+        if (!Array.isArray(students)) {
+            throw new Error('Сервер повернув некоректний формат списку.');
+        }
+
+        renderStudents(students, searchTerm !== '');
     } catch (error) {
+        // Скасований попередній запит не вважаємо помилкою
+        if (error.name === 'AbortError' || requestId !== currentSearchId) {
+            return;
+        }
+
         // Повідомлення про помилку виводиться в самому контейнері результатів
-        renderTableMessage('Не вдалося завантажити список студентів: ' + error.message, true);
+        renderTableMessage('Не вдалося завантажити список студентів: ' + getClientError(error), true);
+    } finally {
+        // Ховаємо індикатор лише після завершення найновішого запиту
+        if (requestId === currentSearchId) {
+            loadingIndicator.hidden = true;
+            activeSearchController = null;
+        }
     }
 }
 
@@ -255,13 +316,22 @@ searchInput.addEventListener('input', function () {
 // Крок 6 методички: додавання нового студента через AJAX (POST api_add.php)
 addForm.addEventListener('submit', async function (event) {
     event.preventDefault();
+
+    if (addSubmitBtn.disabled) {
+        return;
+    }
+
     hideAlert(formMessage);
+    hideAlert(resultsMessage);
 
     const payload = {
         name: nameInput.value.trim(),
         group_name: groupInput.value.trim(),
-        average_grade: gradeInput.value.trim().replace(',', '.'),
+        average_grade: gradeInput.value.trim(),
     };
+
+    addSubmitBtn.disabled = true;
+    addSubmitBtn.textContent = 'Додавання...';
 
     try {
         const response = await fetch('api_add.php', {
@@ -275,25 +345,29 @@ addForm.addEventListener('submit', async function (event) {
         }
 
         const createdStudent = await response.json();
+        const activeFilter = searchInput.value.trim();
 
         // Повторно завантажуємо список із урахуванням поточного пошуку
-        await loadStudents(searchInput.value.trim());
+        await loadStudents(activeFilter);
 
-        showAlert(
-            formMessage,
-            'Студента «' + createdStudent.name + '» успішно додано (ID: ' + createdStudent.id + ').',
-            'success'
-        );
+        const isHiddenByFilter = activeFilter !== ''
+            && !createdStudent.group_name.toLowerCase().includes(activeFilter.toLowerCase());
 
+        const successText = isHiddenByFilter
+            ? 'Студента «' + createdStudent.name + '» додано (ID: ' + createdStudent.id + '), але запис приховано активним фільтром пошуку.'
+            : 'Студента «' + createdStudent.name + '» успішно додано (ID: ' + createdStudent.id + ').';
+
+        showAlert(formMessage, successText, 'success');
         addForm.reset();
     } catch (error) {
-        showAlert(formMessage, 'Помилка додавання запису: ' + error.message, 'error');
+        const errorText = 'Помилка додавання запису: ' + getClientError(error);
+        showAlert(formMessage, errorText, 'error');
+        showAlert(resultsMessage, errorText, 'error');
+    } finally {
+        addSubmitBtn.disabled = false;
+        addSubmitBtn.textContent = 'Додати студента';
     }
 });
 
 // Крок 3 методички: перше завантаження таблиці одразу після відкриття сторінки
 loadStudents();
-
-
-
-
